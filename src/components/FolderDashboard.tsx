@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { TopicFolder, StudySession } from "../types";
 import { FolderHeart, Loader2, Sparkles, Map, BarChart3, Clock, Users } from "lucide-react";
+import { useFeedback } from "./Feedback";
 import FormatMarkdown from "../App"; // We will pass this as a prop or move FormatMarkdown to a utils file. For now we will accept it as a prop.
 
 interface FolderDashboardProps {
@@ -20,6 +21,7 @@ export default function FolderDashboard({
   FormatMarkdown,
   onSelectSession
 }: FolderDashboardProps) {
+  const feedback = useFeedback();
 
   // Calculate some basic metrics
   const totalSessions = sessions.length;
@@ -130,7 +132,7 @@ export default function FolderDashboard({
             <div className="space-y-2">
               <button 
                 className="w-full text-left px-4 py-3 rounded-xl border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50 transition flex items-center gap-3 group"
-                onClick={() => alert("Generación de Mapa Mental transversal en construcción (Fase 4)")}
+                onClick={() => feedback.toast("El mapa mental de carpeta aún está en construcción.", "info")}
               >
                 <div className="bg-slate-100 group-hover:bg-indigo-100 p-2 rounded-lg transition">
                   <Map className="h-4 w-4 text-slate-500 group-hover:text-indigo-600" />
@@ -143,7 +145,7 @@ export default function FolderDashboard({
               
               <button 
                 className="w-full text-left px-4 py-3 rounded-xl border border-slate-200 hover:border-emerald-300 hover:bg-emerald-50 transition flex items-center gap-3 group"
-                onClick={() => alert("Generación de Infografías transversales en construcción (Fase 4)")}
+                onClick={() => feedback.toast("Las infografías de carpeta aún están en construcción.", "info")}
               >
                 <div className="bg-slate-100 group-hover:bg-emerald-100 p-2 rounded-lg transition">
                   <BarChart3 className="h-4 w-4 text-slate-500 group-hover:text-emerald-600" />

@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { FolderHeart, Trash2, Calendar, FileAudio, FileVideo, ChevronRight, FileText, BookOpen, Mic, FolderOpen, Folder } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { FolderHeart, Trash2, Calendar, FileAudio, FileVideo, ChevronRight, FileText, BookOpen, Mic, FolderOpen, Folder, Search, X, Loader2, AlertCircle } from "lucide-react";
 import { StudySession, TopicFolder } from "../types";
 import { VoiceCalibrationModal } from "./VoiceCalibrationModal";
 
@@ -15,6 +15,21 @@ interface SidebarHistoryProps {
   onMoveSession: (sessionId: string, folderId: string | null) => void;
 }
 
+type StatusFilter = "all" | "processing" | "completed" | "failed";
+
+const STATUS_FILTERS: { id: StatusFilter; label: string }[] = [
+  { id: "all", label: "Todas" },
+  { id: "processing", label: "En proceso" },
+  { id: "completed", label: "Listas" },
+  { id: "failed", label: "Con error" },
+];
+
+// Lowercase and strip accents so "reunion" matches "Reunión".
+const normalize = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+// Sessions without an explicit status are finished ones (older or synchronous sessions).
+const effectiveStatus = (s: StudySession): Exclude<StatusFilter, "all"> => s.status || "completed";
+
 export default function SidebarHistory({
   sessions,
   activeSessionId,
@@ -28,6 +43,8 @@ export default function SidebarHistory({
 }: SidebarHistoryProps) {
   const [showCalibration, setShowCalibration] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const userId = "guest"; // FIXME: Reemplazar con el ID real del usuario logueado desde el contexto de Auth
 
   const toggleFolder = (folderId: string, e: React.MouseEvent) => {
@@ -56,7 +73,7 @@ export default function SidebarHistory({
       const d = new Date(isoStr);
       return d.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
     } catch {
-      return "Study block";
+      return "Sin fecha";
     }
   };
 
@@ -94,6 +111,19 @@ export default function SidebarHistory({
             <span className={`font-sans text-[9px] flex items-center gap-1 mt-0.5 ${isActive ? "text-slate-350 text-white/70" : "text-slate-400"}`}>
               <Calendar className="h-3 w-3 shrink-0" />
               {getFormattedDate(sess.createdAt)}
+              {sess.status === "processing" && (
+                <span className="flex items-center gap-0.5 text-amber-500 font-semibold">
+                  <Loader2 className="h-2.5 w-2.5 animate-spin" /> Procesando
+                </span>
+              )}
+              {sess.status === "failed" && (
+                <span className="flex items-center gap-0.5 text-rose-500 font-semibold">
+                  <AlertCircle className="h-2.5 w-2.5" /> Error
+                </span>
+              )}
+              {isFiltering && sess.folderId && folderNames[sess.folderId] && (
+                <span className="truncate">· {folderNames[sess.folderId]}</span>
+              )}
             </span>
           </div>
         </div>
@@ -102,7 +132,8 @@ export default function SidebarHistory({
           <button
             type="button"
             onClick={(e) => onDeleteSession(sess.id, e)}
-            className={`p-1 rounded-lg transition opacity-0 group-hover:opacity-100 hover:bg-rose-50 hover:text-rose-600 ${
+            aria-label="Eliminar sesión"
+            className={`p-1 rounded-lg transition opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-rose-50 hover:text-rose-600 ${
               isActive ? "text-white/40 hover:bg-white/10 hover:text-rose-400" : "text-slate-300"
             }`}
             title="Eliminar sesión"
@@ -114,6 +145,30 @@ export default function SidebarHistory({
       </div>
     );
   };
+
+  const isFiltering = searchQuery.trim() !== "" || statusFilter !== "all";
+
+  const folderNames = useMemo(
+    () => Object.fromEntries(folders.map(f => [f.id, f.name])) as Record<string, string>,
+    [folders]
+  );
+
+  const filteredSessions = useMemo(() => {
+    if (!isFiltering) return sessions;
+    const terms = normalize(searchQuery.trim()).split(/\s+/).filter(Boolean);
+    return sessions.filter(s => {
+      if (statusFilter !== "all" && effectiveStatus(s) !== statusFilter) return false;
+      if (terms.length === 0) return true;
+      const haystack = normalize([
+        s.title,
+        s.mediaName,
+        s.folderId ? folderNames[s.folderId] : "",
+        s.summary,
+        s.transcript
+      ].filter(Boolean).join(" "));
+      return terms.every(t => haystack.includes(t));
+    });
+  }, [sessions, searchQuery, statusFilter, isFiltering, folderNames]);
 
   const unfiledSessions = sessions.filter(s => !s.folderId);
 
@@ -138,7 +193,72 @@ export default function SidebarHistory({
         </button>
       </div>
 
+      {sessions.length > 0 && (
+        <div className="space-y-2 mb-4">
+          <div className="relative">
+            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Escape") setSearchQuery(""); }}
+              placeholder="Buscar por título, carpeta o contenido…"
+              aria-label="Buscar sesiones"
+              className="w-full pl-8 pr-8 py-2 text-xs rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200 focus:border-indigo-300 transition"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-slate-600 cursor-pointer"
+                aria-label="Limpiar búsqueda"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1" role="group" aria-label="Filtrar por estado">
+            {STATUS_FILTERS.map(f => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setStatusFilter(f.id)}
+                aria-pressed={statusFilter === f.id}
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border transition cursor-pointer ${
+                  statusFilter === f.id
+                    ? "bg-indigo-600 border-indigo-600 text-white"
+                    : "bg-white border-slate-200 text-slate-500 hover:border-slate-300"
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="flex-1 overflow-y-auto space-y-4 max-h-[360px] pr-1">
+        {isFiltering ? (
+          <div className="space-y-2">
+            <p className="text-[10px] text-slate-400 font-semibold px-1">
+              {filteredSessions.length === 1 ? "1 resultado" : `${filteredSessions.length} resultados`}
+            </p>
+            {filteredSessions.length === 0 ? (
+              <div className="py-6 text-center text-slate-400 space-y-2">
+                <span className="text-xs block font-medium">No hay sesiones que coincidan.</span>
+                <button
+                  type="button"
+                  onClick={() => { setSearchQuery(""); setStatusFilter("all"); }}
+                  className="text-[11px] font-bold text-indigo-600 hover:underline cursor-pointer"
+                >
+                  Limpiar filtros
+                </button>
+              </div>
+            ) : (
+              filteredSessions.map(sess => renderSessionItem(sess))
+            )}
+          </div>
+        ) : (<>
         
         {/* Global / Home Button */}
         <div 
@@ -218,6 +338,7 @@ export default function SidebarHistory({
             unfiledSessions.map(sess => renderSessionItem(sess))
           )}
         </div>
+        </>)}
       </div>
 
       <div className="mt-4 pt-4 border-t border-slate-100">

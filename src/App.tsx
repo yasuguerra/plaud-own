@@ -39,6 +39,7 @@ import SidebarHistory from "./components/SidebarHistory";
 import InfographicsDashboard from "./components/InfographicsDashboard";
 import FolderDashboard from "./components/FolderDashboard";
 import ShareModal from "./components/ShareModal";
+import { useFeedback } from "./components/Feedback";
 
 // Simple reliable custom Markdown formatter component for React 19 compatibility
 export function FormatMarkdown({ text }: { text: string }) {
@@ -293,6 +294,7 @@ function RenderTranscriptTimeline({
 }
 
 export default function App() {
+  const feedback = useFeedback();
   const [sessions, setSessions] = useState<StudySession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [hasApiKey, setHasApiKey] = useState(true);
@@ -650,12 +652,14 @@ export default function App() {
         const updatedFolder = await response.json();
         setFolders(folders.map(f => f.id === folderId ? updatedFolder : f));
         setSelectedSynthesisFolderId(folderId);
+        feedback.toast("Síntesis de la carpeta lista.", "success");
       } else {
-        const errData = await response.json();
-        alert(errData.error || "Failed to synthesize folder.");
+        const errData = await response.json().catch(() => ({}));
+        feedback.toast(errData.error || "No se pudo sintetizar la carpeta. Inténtalo de nuevo.", "error");
       }
     } catch (e) {
       console.error("Failed to synthesize folder:", e);
+      feedback.toast("No se pudo conectar con el servidor para sintetizar la carpeta.", "error");
     } finally {
       setIsSynthesizingFolder(false);
     }
@@ -688,11 +692,13 @@ export default function App() {
         setVoiceSignatureMime(parsed.voiceSignatureMime || "");
         setIsSettingsOpen(false);
         console.log("[SYNC] Saved user profile successfully:", parsed);
+        feedback.toast("Perfil guardado.", "success");
       } else {
-        alert("Failed to save profile. Please try again.");
+        feedback.toast("No se pudo guardar el perfil. Inténtalo de nuevo.", "error");
       }
     } catch (e) {
       console.error("Failed to save profile to Firestore:", e);
+      feedback.toast("No se pudo conectar con el servidor para guardar el perfil.", "error");
     } finally {
       setSavingProfile(false);
     }
@@ -726,26 +732,34 @@ export default function App() {
       return { success: false };
     } catch (err) {
       console.error(err);
-      alert("Error al compartir la sesión. Revisa la consola.");
+      feedback.toast("No se pudo cambiar el estado de compartir de la sesión. Inténtalo de nuevo.", "error");
       return { success: false };
     }
   };
 
-  // Progress Feedback Simulation
-  const simulateLoadingStages = async (isRealFile: boolean) => {
-    const stages = [
-      { stage: "uploading", progress: 15, message: "Reading digital bytes..." },
-      { stage: "transcribing", progress: 40, message: isRealFile ? "Parsing media via Gemini Voice Model..." : "Extracting detailed transcript from reference data..." },
-      { stage: "summarizing", progress: 65, message: "Synthesizing full lecture summary resume..." },
-      { stage: "mapping", progress: 85, message: "Mapping conceptual relationships into svg vectors..." },
-      { stage: "flashcards", progress: 95, message: "Writing active recall flashcard sets..." }
-    ] as const;
+  // Shows that the server is working without inventing a percentage.
+  const showServerWorking = (stage: ProcessingStatus["stage"], message: string) => {
+    setProcessingStatus({ stage, progress: 100, message, indeterminate: true });
+  };
 
-    for (const st of stages) {
-      setProcessingStatus({ stage: st.stage, progress: st.progress, message: st.message });
-      // Keep each stage active for 1-1.5 seconds so users feel the professional curation steps
-      await new Promise(resolve => setTimeout(resolve, 1100));
-    }
+  // POST a FormData body reporting real upload progress (fetch cannot report upload progress).
+  const postFormWithProgress = (
+    url: string,
+    body: FormData,
+    headers: Record<string, string>,
+    onProgress: (fraction: number) => void
+  ): Promise<{ ok: boolean; status: number; text: string }> => {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", url);
+      Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress(e.loaded / e.total);
+      };
+      xhr.onload = () => resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, text: xhr.responseText });
+      xhr.onerror = () => reject(new Error("Se perdió la conexión durante la subida. Revisa tu red e inténtalo de nuevo."));
+      xhr.send(body);
+    });
   };
 
   // Fast-Track Curation Simulator for testing long/large 1-4 hour recordings instantly
@@ -837,14 +851,11 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
       saveSessions(newList);
       setActiveSessionId(generatedSession.id);
       setActiveTab("summary");
-      setProcessingStatus({ stage: "completed", progress: 100, message: "Everything optimized!" });
-
-      setTimeout(() => {
-        setProcessingStatus({ stage: "idle", progress: 0, message: "" });
-      }, 700);
+      setProcessingStatus({ stage: "idle", progress: 0, message: "" });
+      feedback.toast("Sesión de simulación lista.", "success");
 
     } catch (err: any) {
-      setUploadError("Simulation mode encountered an unexpected error. Please retry.");
+      setUploadError("El simulador encontró un error inesperado. Inténtalo de nuevo.");
       setProcessingStatus({ stage: "failed", progress: 0, message: "" });
     }
   };
@@ -930,24 +941,18 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
   }) => {
     setUploadError(null);
     setUploadErrorType(null);
-    setProcessingStatus({ stage: "uploading", progress: 5, message: "Ingesting material assets..." });
+    showServerWorking("summarizing", "Analizando el contenido con IA. Puede tardar unos segundos…");
 
     try {
-      // Start simulator parallel with real server fetch to make the experience cinematic
-      const delayPromise = payload.isSample ? simulateLoadingStages(false) : Promise.resolve();
-      
       const userId = user ? user.uid : "guest";
-      const fetchPromise = fetch("/api/process", {
+      const response = await fetch("/api/process", {
         method: "POST",
-        headers: { 
+        headers: {
           "Content-Type": "application/json",
-          "x-user-id": userId 
+          "x-user-id": userId
         },
         body: JSON.stringify({ ...payload, templateId: selectedTemplateId })
       });
-
-      // Await both processing cycles
-      const [_, response] = await Promise.all([delayPromise, fetchPromise]);
 
       const responseText = await response.text();
       const isHtml = responseText.includes("Cookie check") || responseText.includes("Action required to load") || responseText.trim().toLowerCase().startsWith("<!doctype html>");
@@ -979,37 +984,19 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
       setActiveSessionId(completedSession.id);
       setActiveTab("summary");
 
+      setProcessingStatus({ stage: "idle", progress: 0, message: "" });
       if (completedSession.status === "processing") {
-        setProcessingStatus({ stage: "completed", progress: 100, message: "Audio enviado con éxito a la cola asíncrona!" });
+        feedback.toast("Contenido recibido. Lo estamos procesando en segundo plano.", "info");
         pollSessionStatus(completedSession.id, payload.localAudioUrl);
       } else {
-        setProcessingStatus({ stage: "completed", progress: 100, message: "Everything optimized!" });
+        feedback.toast("Informe listo.", "success");
       }
-
-      // Clean status after success
-      setTimeout(() => {
-        setProcessingStatus({ stage: "idle", progress: 0, message: "" });
-      }, 1000);
 
     } catch (err: any) {
       console.error("Summarization pipeline fail:", err);
-      setUploadError(err.message || "Failed to parse content. Please double check your server secrets settings.");
+      setUploadError(err.message || "No se pudo procesar el contenido. Revisa la configuración del servidor.");
       setUploadErrorType(err.errorType || null);
       setProcessingStatus({ stage: "failed", progress: 0, message: "" });
-    }
-  };
-
-  const simulateMergeStages = async (isPdf: boolean) => {
-    const stages = [
-      { stage: "transcribing" as const, progress: 30, message: isPdf ? "Reading multi-page layout via Gemini OCR engine..." : "Transcribing speech timeline via Gemini audio processor..." },
-      { stage: "summarizing" as const, progress: 60, message: "Synthesizing comprehensive academic chapter summary..." },
-      { stage: "mapping" as const, progress: 85, message: "Drafting interactive visual mindmap coordinate nodes..." },
-      { stage: "flashcards" as const, progress: 95, message: "Populating active recall quiz questions..." }
-    ];
-
-    for (const st of stages) {
-      setProcessingStatus({ stage: st.stage, progress: st.progress, message: st.message });
-      await new Promise(resolve => setTimeout(resolve, 1400));
     }
   };
 
@@ -1018,10 +1005,10 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
     setUploadError(null);
     setUploadErrorType(null);
     
-    const isAudio = file.type.startsWith("audio/") || file.name.endsWith(".mp3") || file.name.endsWith(".wav") || file.name.endsWith(".m4a") || file.name.endsWith(".ogg");
-    const isVideo = file.type.startsWith("video/") || file.name.endsWith(".mp4") || file.name.endsWith(".webm") || file.name.endsWith(".mov");
-    const isPdf = file.type === "application/pdf" || file.name.endsWith(".pdf");
-    const isText = file.type.startsWith("text/") || file.name.endsWith(".txt") || file.name.endsWith(".md") || file.name.endsWith(".csv");
+    const isAudio = file.type.startsWith("audio/") || file.name.toLowerCase().endsWith(".mp3") || file.name.toLowerCase().endsWith(".wav") || file.name.toLowerCase().endsWith(".m4a") || file.name.toLowerCase().endsWith(".ogg");
+    const isVideo = file.type.startsWith("video/") || file.name.toLowerCase().endsWith(".mp4") || file.name.toLowerCase().endsWith(".webm") || file.name.toLowerCase().endsWith(".mov");
+    const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+    const isText = file.type.startsWith("text/") || file.name.toLowerCase().endsWith(".txt") || file.name.toLowerCase().endsWith(".md") || file.name.toLowerCase().endsWith(".csv");
 
     const localAudioUrl = (isAudio || isVideo) ? URL.createObjectURL(file) : undefined;
 
@@ -1091,7 +1078,7 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
           }
         }
 
-        setProcessingStatus({ stage: "uploading", progress: 90, message: "Enviando solicitud de fusión de fragmentos..." });
+        showServerWorking("transcribing", "Archivo subido. Preparando la transcripción…");
 
         const mergeResponse = await fetch("/api/merge-chunks", {
           method: "POST",
@@ -1119,7 +1106,7 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
 
       } else {
         // --- STANDARD SINGLE MULTIPART UPLOAD FLOW ---
-        setProcessingStatus({ stage: "uploading", progress: 10, message: "Subiendo archivo a tu espacio de trabajo corporativo..." });
+        setProcessingStatus({ stage: "uploading", progress: 0, message: "Subiendo archivo…" });
 
         const formData = new FormData();
         formData.append("file", file);
@@ -1127,17 +1114,18 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
         formData.append("templateId", selectedTemplateId);
         formData.append("processingMode", processingMode);
 
-        const delayPromise = simulateMergeStages(isPdf);
-
-        const fetchPromise = fetch("/api/upload-file", {
-          method: "POST",
-          headers: { "x-user-id": userId },
-          body: formData
+        const response = await postFormWithProgress("/api/upload-file", formData, { "x-user-id": userId }, (fraction) => {
+          if (fraction < 1) {
+            const pct = Math.round(fraction * 100);
+            setProcessingStatus({ stage: "uploading", progress: pct, message: `Subiendo archivo… ${pct}%` });
+          } else {
+            showServerWorking("transcribing", isPdf || isText
+              ? "Archivo subido. Analizando el documento con IA…"
+              : "Archivo subido. Transcribiendo y resumiendo con IA…");
+          }
         });
 
-        const [_, response] = await Promise.all([delayPromise, fetchPromise]);
-
-        const responseText = await response.text();
+        const responseText = response.text;
         const isHtml = responseText.includes("Cookie check") || responseText.includes("Action required to load") || responseText.trim().toLowerCase().startsWith("<!doctype html>");
         if (isHtml) {
           throw new Error("COOKIE_BLOCKED_ERROR: Tu navegador está bloqueando las cookies de seguridad requeridas por el iframe de AI Studio (común en Safari, iOS o modo incógnito). Para solucionarlo, haz clic en el botón de abajo para abrir la aplicación en una pestaña independiente.");
@@ -1151,7 +1139,7 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
         }
 
         if (!response.ok) {
-          const e = new Error(responseData.error || "Material analysis failed. Please check Gemini API config.");
+          const e = new Error(responseData.error || "No se pudo analizar el archivo. Revisa la configuración de la API de Gemini.");
           (e as any).errorType = responseData.errorType;
           throw e;
         }
@@ -1174,21 +1162,17 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
       setActiveSessionId(completedSession.id);
       setActiveTab("summary");
 
+      setProcessingStatus({ stage: "idle", progress: 0, message: "" });
       if (completedSession.status === "processing") {
-        setProcessingStatus({ stage: "completed", progress: 100, message: "Archivo subido con éxito, procesando de fondo..." });
+        feedback.toast("Archivo subido. La transcripción sigue en segundo plano; verás el avance en la sesión.", "info");
         pollSessionStatus(completedSession.id, localAudioUrl);
       } else {
-        setProcessingStatus({ stage: "completed", progress: 100, message: "Workspace companion compiled successfully!" });
+        feedback.toast("Informe listo.", "success");
       }
-
-      // Clean status after success
-      setTimeout(() => {
-        setProcessingStatus({ stage: "idle", progress: 0, message: "" });
-      }, 1000);
 
     } catch (err: any) {
       console.error("Upload process failure:", err);
-      setUploadError(err.message || "Failed to analyze material. Verify secrets setting.");
+      setUploadError(err.message || "No se pudo analizar el archivo. Revisa la configuración del servidor.");
       setUploadErrorType(err.errorType || null);
       setProcessingStatus({ stage: "failed", progress: 0, message: "" });
     }
@@ -1206,10 +1190,10 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
   };
 
   const handleFileInput = (file: File) => {
-    const isAudio = file.type.startsWith("audio/") || file.name.endsWith(".mp3") || file.name.endsWith(".wav") || file.name.endsWith(".m4a") || file.name.endsWith(".ogg");
-    const isVideo = file.type.startsWith("video/") || file.name.endsWith(".mp4") || file.name.endsWith(".webm") || file.name.endsWith(".mov");
-    const isPdf = file.type === "application/pdf" || file.name.endsWith(".pdf");
-    const isText = file.type.startsWith("text/") || file.name.endsWith(".txt") || file.name.endsWith(".md") || file.name.endsWith(".csv");
+    const isAudio = file.type.startsWith("audio/") || file.name.toLowerCase().endsWith(".mp3") || file.name.toLowerCase().endsWith(".wav") || file.name.toLowerCase().endsWith(".m4a") || file.name.toLowerCase().endsWith(".ogg");
+    const isVideo = file.type.startsWith("video/") || file.name.toLowerCase().endsWith(".mp4") || file.name.toLowerCase().endsWith(".webm") || file.name.toLowerCase().endsWith(".mov");
+    const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+    const isText = file.type.startsWith("text/") || file.name.toLowerCase().endsWith(".txt") || file.name.toLowerCase().endsWith(".md") || file.name.toLowerCase().endsWith(".csv");
 
     if (!isAudio && !isVideo && !isPdf && !isText) {
       setUploadError("Unsupported format. Please select an audio, video, PDF, or text document (.txt, .md, .pdf, .mp3, .wav, .m4a, .ogg, .mp4).");
@@ -1353,9 +1337,15 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
   };
 
   // Session modification operations
-  const handleDeleteSession = (id: string, e: React.MouseEvent) => {
+  const handleDeleteSession = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const confirmed = window.confirm("Are you sure you want to delete this study session permanently?");
+    const target = sessions.find(s => s.id === id);
+    const confirmed = await feedback.confirm({
+      title: "¿Eliminar esta sesión?",
+      message: `"${target?.title || target?.mediaName || "Sesión"}" se eliminará de forma permanente, junto con su resumen, tareas y transcripción.`,
+      confirmLabel: "Eliminar",
+      danger: true
+    });
     if (!confirmed) return;
 
     const filtered = sessions.filter(s => s.id !== id);
@@ -1413,6 +1403,21 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
     saveSessions(sessions.map(s => s.id === activeSession.id ? updatedSession : s));
   };
 
+  const saveCustomFoldersToFirebase = async (userId: string, updatedFolders: TopicFolder[]) => {
+    // Only update the active folder to simplify, assuming activeFolderId exists
+    const folderToUpdate = updatedFolders.find(f => f.id === activeFolderId);
+    if (!folderToUpdate) return;
+    try {
+      await fetch("/api/folders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-user-id": userId },
+        body: JSON.stringify(folderToUpdate)
+      });
+    } catch (e) {
+      console.error("[SYNC ERROR] Failed to save folder to Firestore:", e);
+    }
+  };
+
   const handleUpdateChatHistory = (history: ChatMessage[]) => {
     if (activeSession) {
       const updatedSession = { ...activeSession, chatHistory: history };
@@ -1425,8 +1430,8 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
         return f;
       });
       setFolders(updatedFolders);
-      if (userProfile) {
-        saveCustomFoldersToFirebase(userProfile.uid, updatedFolders);
+      if (user) {
+        saveCustomFoldersToFirebase(user.uid, updatedFolders);
       }
     }
   };
@@ -1443,13 +1448,12 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
     if (!activeSession) return;
     setUploadError(null);
     setUploadErrorType(null);
-    setProcessingStatus({ stage: "summarizing", progress: 20, message: "Re-procesando acta con formato seleccionado..." });
+    showServerWorking("summarizing", "Regenerando el resumen con la plantilla seleccionada…");
 
     try {
-      const delayPromise = simulateLoadingStages(false);
       const userId = user ? user.uid : "guest";
-      
-      const fetchPromise = fetch("/api/process", {
+
+      const response = await fetch("/api/process", {
         method: "POST",
         headers: { 
           "Content-Type": "application/json",
@@ -1466,11 +1470,10 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
         })
       });
 
-      const [_, response] = await Promise.all([delayPromise, fetchPromise]);
       const responseText = await response.text();
-      
+
       if (!response.ok) {
-        throw new Error("Failed to re-process summary.");
+        throw new Error("No se pudo regenerar el resumen. Inténtalo de nuevo.");
       }
 
       const completedSession = JSON.parse(responseText);
@@ -1488,15 +1491,12 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
 
       saveSessions(sessions.map(s => s.id === activeSession.id ? updatedSession : s));
       setActiveTab("summary");
-      setProcessingStatus({ stage: "completed", progress: 100, message: "Resumen actualizado!" });
-      
-      setTimeout(() => {
-        setProcessingStatus({ stage: "idle", progress: 0, message: "" });
-      }, 800);
+      setProcessingStatus({ stage: "idle", progress: 0, message: "" });
+      feedback.toast("Resumen actualizado.", "success");
 
     } catch (err: any) {
       console.error("Failed to reprocess summary:", err);
-      setUploadError(err.message || "Reprocessing failed.");
+      setUploadError(err.message || "No se pudo regenerar el resumen.");
       setProcessingStatus({ stage: "failed", progress: 0, message: "" });
     }
   };
@@ -1743,7 +1743,7 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
                 </button>
                 <button
                   onClick={async () => {
-                    if (confirm("¿Estás seguro de que deseas cerrar sesión?")) {
+                    if (await feedback.confirm({ title: "¿Cerrar sesión?", confirmLabel: "Cerrar sesión" })) {
                       const activeAuth = await initFirebase();
                       if (activeAuth) {
                         await signOut(activeAuth);
@@ -1807,7 +1807,7 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
                   
                   <div className="space-y-2">
                     <h3 className="font-display font-bold text-base text-slate-800">
-                      {isCookieError ? "🔒 Bloqueo de Cookies Detectado" : isKeyError ? "🔑 Error de Configuración de API Key" : "Curation Obstacle"}
+                      {isCookieError ? "🔒 Bloqueo de Cookies Detectado" : isKeyError ? "🔑 Error de Configuración de API Key" : "No pudimos procesar el contenido"}
                     </h3>
                     
                     {isCookieError ? (
@@ -1831,7 +1831,7 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
                       </div>
                     ) : (
                       <p className="text-xs text-rose-700 leading-relaxed font-sans max-h-[140px] overflow-y-auto p-3 bg-rose-50/50 rounded-lg border border-rose-100/40">
-                        {uploadError || "An error occurred while compiling your study artifacts. Please make sure your Gemini API Key is configured correctly in Settings > Secrets."}
+                        {uploadError || "Ocurrió un error al generar el informe. Verifica que la API Key de Gemini esté configurada en Settings > Secrets."}
                       </p>
                     )}
                   </div>
@@ -1867,7 +1867,7 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
                       onClick={() => { setProcessingStatus({ stage: "idle", progress: 0, message: "" }); setUploadError(null); }}
                       className="w-full bg-slate-950 border border-slate-900 text-white font-bold py-2.5 px-4 rounded-lg hover:bg-slate-850 text-xs transition active:scale-95 cursor-pointer font-sans"
                     >
-                      Return to Station
+                      Volver al inicio
                     </button>
                   </div>
                 </div>
@@ -1881,15 +1881,24 @@ This workspace was custom-curated in **⚡ Turbo Fast-Track Mode** to bypass bro
               <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
               <div className="space-y-1">
                 <h3 className="font-display font-bold text-base text-slate-800 font-sans">
-                  {processingStatus.stage === "uploading" ? "Subiendo Archivo de Audio..." : "Compilando Informe de Reunión..."}
+                  {processingStatus.stage === "uploading" ? "Subiendo archivo" : "Generando informe de la reunión"}
                 </h3>
-                <p className="text-[9px] text-slate-400 font-mono uppercase tracking-wider">Etapa: {processingStatus.stage}</p>
               </div>
-              <div className="w-full bg-slate-100 rounded-full h-1 overflow-hidden">
-                <div className="bg-indigo-600 h-full transition-all duration-350" style={{ width: `${processingStatus.progress}%` }} />
+              <div
+                className="w-full bg-slate-100 rounded-full h-1 overflow-hidden"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={processingStatus.indeterminate ? undefined : processingStatus.progress}
+              >
+                {processingStatus.indeterminate ? (
+                  <div className="bg-indigo-600 h-full w-full animate-pulse" />
+                ) : (
+                  <div className="bg-indigo-600 h-full transition-all duration-300" style={{ width: `${processingStatus.progress}%` }} />
+                )}
               </div>
-              <p className="text-xs text-slate-650 text-slate-600 italic font-medium animate-pulse">
-                "{processingStatus.message}"
+              <p className="text-xs text-slate-600 font-medium" aria-live="polite">
+                {processingStatus.message}
               </p>
             </div>
           </div>

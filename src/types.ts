@@ -68,6 +68,8 @@ export interface ProcessingStatus {
   stage: 'idle' | 'uploading' | 'transcribing' | 'summarizing' | 'mapping' | 'flashcards' | 'completed' | 'failed';
   progress: number;
   message: string;
+  /** True while the server is working and no measurable progress is available. */
+  indeterminate?: boolean;
 }
 
 export interface UserProfile {
