@@ -438,7 +438,7 @@ async function uploadToGCS(filePath: string, destination: string, mimeType: stri
     return `gs://${BUCKET_NAME}/${destination}`;
   } catch (err) {
     console.error("[GCS ERROR] Failed to upload to GCS:", err);
-    return { context: "", calibrationAudioUrl: "", ownerName: "" };
+    return "";
   }
 }
 
@@ -931,7 +931,7 @@ CRITICAL LANGUAGE REQUIREMENT: Transcribe exactly what is spoken. If the audio i
         let chunkText = response.text || "";
         
         // Post-process the generated timestamps deterministically to offset them by 'start' seconds.
-        chunkText = chunkText.replace(/\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]/g, (match, p1, p2, p3) => {
+        chunkText = chunkText.replace(/\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]/g, (match: string, p1: string, p2: string, p3: string) => {
           let hours = p3 ? parseInt(p1, 10) : 0;
           let minutes = p3 ? parseInt(p2, 10) : parseInt(p1, 10);
           let seconds = p3 ? parseInt(p3, 10) : parseInt(p2, 10);
@@ -1024,6 +1024,8 @@ async function executeAudioProcessing(
   mediaType: string,
   selectedTemplate: any,
   speakerContext: string,
+  calibrationAudioUrl: string,
+  ownerName: string,
   userId: string,
   sessionId: string,
   processingMode?: string
@@ -1160,7 +1162,7 @@ async function executeAudioProcessing(
           await storage.bucket(calibBucket).file(calibPath).download({ destination: calibLocalPath });
           const calibrationBuffer = fs.readFileSync(calibLocalPath);
 
-          const speakerStartTimes = {};
+          const speakerStartTimes: Record<string, number> = {};
           const lines = finalTranscript.split('\n');
           for (const line of lines) {
             const match = line.match(/^\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]\s*([^:]+):/i);
@@ -1313,6 +1315,8 @@ async function processAudioPipeline(
   mediaType: string,
   selectedTemplate: any,
   speakerContext: string,
+  calibrationAudioUrl: string,
+  ownerName: string,
   userId: string,
   sessionId: string,
   initialSession: any,
@@ -1327,6 +1331,8 @@ async function processAudioPipeline(
       mediaType,
       selectedTemplate,
       speakerContext,
+      calibrationAudioUrl,
+      ownerName,
       userId,
       sessionId,
       processingMode
@@ -2315,6 +2321,8 @@ app.post("/api/process", async (req, res) => {
             mediaType || "audio",
             selectedTemplate,
             speakerContext,
+            calibrationAudioUrl,
+            ownerName,
             userId,
             sessionId,
             initialSession
@@ -2450,6 +2458,8 @@ app.post("/api/upload-file", upload.single("file"), async (req, res) => {
             mediaType || "audio",
             selectedTemplate,
             speakerContext,
+            calibrationAudioUrl,
+            ownerName,
             userId,
             sessionId,
             initialSession,
@@ -2745,6 +2755,8 @@ app.post("/api/merge-chunks", async (req, res) => {
             mediaType || "audio",
             selectedTemplate,
             speakerContext,
+            calibrationAudioUrl,
+            ownerName,
             userId,
             sessionId,
             initialSession,
