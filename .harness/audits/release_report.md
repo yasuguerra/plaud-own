@@ -40,23 +40,40 @@ Release Type: patch / minor
 | Logs at critical points | ✅ (Structured logging on transcoding, STT API, GCS upload, and STT fallbacks) |
 | Alerts configured | N/A |
 
+## Deployment Target
+| Item | Value |
+|------|-------|
+| GCP project | `plaud-own` (project number 609794143676) |
+| Cloud Run service | `plaud-corporate-app` |
+| Region | `us-central1` |
+| URL | https://plaud-corporate-app-609794143676.us-central1.run.app |
+| Deploy method | Source deploy (`--source .`), built with the [Dockerfile](../../Dockerfile) |
+| Container port | 8080 (set by Cloud Run via `PORT`; the server reads it) |
+
+Environment variables and secrets live on the Cloud Run service and are preserved across deploys. `.env` is never uploaded (excluded by `.gitignore`).
+
 ## Rollback Plan
-1. Retrieve previous release SHA from git: `git log --oneline`
-2. Revert main to previous clean release state: `git revert <COMMIT_SHA>`
-3. Re-run deployment command to build and publish the previous version of the image to Cloud Run.
+Fastest (no rebuild, < 1 min): route all traffic back to the previous revision.
+```bash
+gcloud run revisions list --service plaud-corporate-app --project plaud-own --region us-central1 --limit 5
+gcloud run services update-traffic plaud-corporate-app --to-revisions <PREVIOUS_REVISION>=100 --project plaud-own --region us-central1
+```
+If the code must also be reverted: `git revert <COMMIT_SHA>`, then redeploy.
 
 ## Required Environment Variables
 - `GEMINI_API_KEY`: Google Gemini API Developer Key.
 - `GOOGLE_CLOUD_PROJECT`: "plaud-own" Google Cloud Project ID.
 - `GOOGLE_CLOUD_LOCATION`: "us-central1" GCS and Vertex AI region.
+- `FIREBASE_API_KEY`, `FIREBASE_MESSAGING_SENDER_ID`, `FIREBASE_APP_ID`: Firebase web client configuration.
 
 ## Order of Operations for Deploy
-1. Compile the production bundle locally or in Cloud Build via: `npm run build`
-2. Authenticate to Google Cloud SDK: `gcloud auth login` and `gcloud auth configure-docker`
-3. Deploy directly to Google Cloud Run via:
+1. Verify locally: `npx tsc --noEmit`, `npm test` and `npm run build` (Cloud Build runs the build again inside the Dockerfile).
+2. Authenticate to Google Cloud SDK if the session expired: `gcloud auth login`
+3. Deploy to Cloud Run (keeps existing env vars, resources and access settings):
    ```bash
-   gcloud run deploy plaud-own-service --source . --port 3000 --region us-central1 --allow-unauthenticated
+   gcloud run deploy plaud-corporate-app --source . --project plaud-own --region us-central1
    ```
+4. Smoke test: the service URL returns 200 and the new revision logs show no errors.
 
 ## Blockers
 None. All checks passed.
